@@ -136,6 +136,25 @@ page {
   padding: 2rpx 12rpx;
 }
 
+/* 头像右上角铅笔角标：提示「点头像可以改资料」 */
+.edit-badge {
+  position: absolute;
+  right: -8rpx;
+  top: -8rpx;
+  width: 44rpx;
+  height: 44rpx;
+  border-radius: 22rpx;
+  background-color: #ffffff;
+  border: 4rpx solid #ffffff;
+  box-shadow: 0 4rpx 12rpx rgba(30, 40, 26, 0.18);
+  color: var(--leafDeep);
+  font-size: 22rpx;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .profile-info {
   flex: 1;
   min-width: 0;
@@ -632,6 +651,77 @@ page {
   color: #ffffff;
   font-weight: 500;
   background-color: var(--tomato);
+}
+
+/* ===== 编辑资料弹窗 ===== */
+.editp-ava {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12rpx;
+  margin-bottom: 32rpx;
+}
+
+.editp-ava-circle {
+  width: 132rpx;
+  height: 132rpx;
+  border-radius: 66rpx;
+  background: linear-gradient(135deg, var(--leaf), var(--leafDeep));
+  color: #ffffff;
+  font-size: 54rpx;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.field {
+  margin-bottom: 28rpx;
+}
+
+.field-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12rpx;
+}
+
+.field-label {
+  font-size: 26rpx;
+  color: var(--ink2);
+}
+
+.field-count {
+  font-size: 22rpx;
+  color: var(--ink3);
+}
+
+.field-count.over {
+  color: var(--tomato);
+  font-weight: 500;
+}
+
+.field-input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 88rpx;
+  padding: 0 24rpx;
+  font-size: 28rpx;
+  color: var(--ink);
+  background-color: var(--bg);
+  border: 2rpx solid var(--line);
+  border-radius: 22rpx;
+}
+
+.field-area {
+  height: 168rpx;
+  padding: 20rpx 24rpx;
+  line-height: 42rpx;
+}
+
+.field-ph {
+  color: var(--ink3);
+  font-size: 26rpx;
 }
 
 .badge-big {

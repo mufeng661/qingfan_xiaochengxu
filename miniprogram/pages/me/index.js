@@ -2,16 +2,20 @@ const auth = require("../../utils/auth");
 const state = require("../../utils/state");
 const store = require("../../utils/store");
 
+// 徽章阈值（三端统一，2026-10-13）：与 Web 端 store.BADGE_TIER_GOALS、
+// 鸿蒙端 Types.BADGE_TIER_GOALS 完全一致。
+// 口径：b1 连续签到天数 / b2 累计番茄个数 / b3 累计专注分钟 / b4 月度冠军次数。
+// 达到第一档即解锁（青铜），之后依次升为白银 / 黄金 / 钻石。
 const BADGE_CATALOG = [
   { id: "b1", icon: "🔥", name: "连续 7 天", desc: "连续签到越久，徽章等级越高", levels: [7, 14, 30, 60], unit: "天", progressKey: "streak" },
-  { id: "b2", icon: "🍅", name: "番茄丰收", desc: "收获的番茄越多，徽章等级越高", levels: [10, 50, 100, 300], unit: "个", progressKey: "tomatoes" },
-  { id: "b3", icon: "⭐", name: "专注达人", desc: "专注越久，徽章等级越高", levels: [10, 50, 100, 200], unit: "小时", progressKey: "hours" },
+  { id: "b2", icon: "🍅", name: "番茄丰收", desc: "收获的番茄越多，徽章等级越高", levels: [10, 50, 200, 500], unit: "个", progressKey: "pomodoro" },
+  { id: "b3", icon: "⭐", name: "专注达人", desc: "专注越久，徽章等级越高", levels: [6000, 12000, 30000, 60000], unit: "分钟", progressKey: "focusMinutes" },
   { id: "b4", icon: "🏆", name: "月度冠军", desc: "夺冠次数越多，徽章等级越高", levels: [1, 2, 3, 5], unit: "次", progressKey: "champion" },
 ];
 
-// 等级 → 材质与名称（0=未解锁石质，1-4=铜/银/金/钻石）
+// 等级 → 材质与名称（0=未解锁石质，1-4=青铜/白银/黄金/钻石）
 const BADGE_LEVEL_MATERIALS = ["stone", "bronze", "silver", "gold", "diamond"];
-const BADGE_LEVEL_NAMES = ["未解锁", "铜徽章", "银徽章", "金徽章", "钻石徽章"];
+const BADGE_LEVEL_NAMES = ["未解锁", "青铜", "白银", "黄金", "钻石"];
 
 // 番茄园等级（累计收获番茄数）
 const TOMATO_LEVELS = [
@@ -95,12 +99,23 @@ Page({
     nickname: "同学",
     avatarSeed: "青",
     bio: "把专注，种成一片番茄园",
+    // 编辑资料（昵称 / 个性签名）
+    showEdit: false,
+    editNick: "",
+    editBio: "",
+    editNickCount: 0,
+    editBioCount: 0,
+    editAvatar: "青",
+    nickOver: false,
+    bioOver: false,
+    maxNick: state.MAX_NICK,
+    maxBio: state.MAX_BIO,
     phone: "",
     level: 1,
     exp: 0,
-    nextLevelExp: 3000,
+    nextLevelExp: 200,
     expPct: 0,
-    expToNext: 3000,
+    expToNext: 200,
     streak: 0,
     signedToday: false,
     signGain: 10,
@@ -207,22 +222,25 @@ Page({
     store.set(seenKey, todayPom);
 
     const badges = BADGE_CATALOG.map((b) => {
-      // 各徽章进度值：streak 连续天数 / tomatoes 番茄数 / hours 专注小时 / champion 冠军次数
+      // 各徽章进度值（三端统一口径）：
+      // b1 连续签到天数 / b2 累计番茄个数 / b3 累计专注分钟 / b4 月度冠军次数
       let progress = 0;
       if (b.progressKey === "streak") progress = user.streak || 0;
-      else if (b.progressKey === "tomatoes") progress = harvested;
-      else if (b.progressKey === "hours") progress = Math.floor(totalMinutes / 60);
+      else if (b.progressKey === "pomodoro") progress = totalPomodoros;
+      else if (b.progressKey === "focusMinutes") progress = totalMinutes;
       else if (b.progressKey === "champion") progress = state.getChampion().count;
       let level = 0;
       for (let i = 0; i < b.levels.length; i++) {
         if (progress >= b.levels[i]) level = i + 1;
       }
       const nextAt = level < b.levels.length ? b.levels[level] : null;
+      // 分钟口径自动折算成小时，读起来更直观（6000 分钟 → 100 小时）
+      const fmt = (v) => (b.unit === "分钟" && v >= 60 ? Math.round(v / 60) + " 小时" : v + " " + b.unit);
       let desc;
       if (level === 0) {
-        desc = "达到 " + b.levels[0] + " " + b.unit + "解锁铜徽章 · " + b.desc;
+        desc = "达到 " + fmt(b.levels[0]) + "解锁青铜 · " + b.desc;
       } else if (nextAt != null) {
-        desc = "当前 " + progress + " " + b.unit + " · 达到 " + nextAt + " " + b.unit + "升级" + BADGE_LEVEL_NAMES[level + 1];
+        desc = "当前 " + fmt(progress) + " · 达到 " + fmt(nextAt) + "升级" + BADGE_LEVEL_NAMES[level + 1];
       } else {
         desc = "已达最高等级 · " + b.desc;
       }
@@ -232,6 +250,7 @@ Page({
         unlocked: level > 0,
         rarity: BADGE_LEVEL_MATERIALS[level],
         rarityName: BADGE_LEVEL_NAMES[level],
+        progressText: fmt(progress),
         desc,
       });
     });
@@ -241,14 +260,14 @@ Page({
     this.setData({
       loggedIn: auth.isLoggedIn(),
       nickname: user.nickname,
-      avatarSeed: user.avatarSeed || (user.nickname || "青").slice(0, 1),
-      bio: acc.bio || "把专注，种成一片番茄园",
+      avatarSeed: user.avatarSeed || state.firstCp(user.nickname) || "青",
+      bio: user.bio || state.DEFAULT_BIO,
       phone: user.phone || "",
       level: user.level,
       exp: user.exp,
       nextLevelExp: user.nextLevelExp,
       expPct: Math.min(100, Math.round((user.exp / (user.nextLevelExp || 1)) * 100)),
-      expToNext: (user.nextLevelExp || 3000) - user.exp,
+      expToNext: (user.nextLevelExp || state.expForLevel(user.level || 1)) - user.exp,
       streak: user.streak,
       signedToday: state.isSignedToday(),
       signGain: user.streak >= 7 ? 15 : 10,
@@ -680,8 +699,76 @@ Page({
     wx.navigateTo({ url: "/pages/about/index" });
   },
 
-  comingSoon() {
-    wx.showToast({ title: "该功能将在后续版本上线", icon: "none" });
+  // ===== 点头像 / 点资料卡 → 改昵称与个性签名 =====
+  openEdit() {
+    if (!auth.isLoggedIn()) {
+      this.goLogin();
+      return;
+    }
+    const nick = this.data.nickname || "";
+    const bio = this.data.bio || "";
+    this.setData({
+      showEdit: true,
+      editNick: nick,
+      editBio: bio,
+      editNickCount: state.cpLen(nick),
+      editBioCount: state.cpLen(bio),
+      editAvatar: state.firstCp(nick) || "青",
+      nickOver: state.cpLen(nick) > state.MAX_NICK,
+      bioOver: state.cpLen(bio) > state.MAX_BIO,
+    });
+  },
+  closeEdit() {
+    this.setData({ showEdit: false });
+  },
+  // 输入时不强制回写（避免打断中文输入法），只更新计数与头像预览
+  onEditNick(e) {
+    const v = e.detail.value || "";
+    const n = state.cpLen(v);
+    this.setData({
+      editNick: v,
+      editNickCount: n,
+      nickOver: n > state.MAX_NICK,
+      editAvatar: state.firstCp(v) || "青",
+    });
+  },
+  onEditBio(e) {
+    const v = e.detail.value || "";
+    const n = state.cpLen(v);
+    this.setData({ editBio: v, editBioCount: n, bioOver: n > state.MAX_BIO });
+  },
+  // 失焦时按码点硬截断，保证页面里的值一定合规
+  onEditNickBlur(e) {
+    const v = state.cpCut(e.detail.value || "", state.MAX_NICK);
+    this.setData({
+      editNick: v,
+      editNickCount: state.cpLen(v),
+      nickOver: false,
+      editAvatar: state.firstCp(v) || "青",
+    });
+  },
+  onEditBioBlur(e) {
+    const v = state.cpCut(e.detail.value || "", state.MAX_BIO);
+    this.setData({ editBio: v, editBioCount: state.cpLen(v), bioOver: false });
+  },
+
+  saveEdit() {
+    const nick = state.cpCut(String(this.data.editNick || "").trim(), state.MAX_NICK);
+    if (!nick) {
+      wx.showToast({ title: "昵称不能为空", icon: "none" });
+      return;
+    }
+    const res = state.saveUserProfile({
+      nickname: nick,
+      bio: state.cpCut(String(this.data.editBio || "").trim(), state.MAX_BIO),
+    });
+    if (!res.ok) {
+      wx.showToast({ title: res.error || "保存失败", icon: "none" });
+      return;
+    }
+    this.setData({ showEdit: false, nickOver: false, bioOver: false });
+    this.refresh(); // 等级卡即时更新；首页问候语切回时 onShow 会刷新
+    wx.showToast({ title: "资料已更新", icon: "none" });
   },
 
   noop() {},

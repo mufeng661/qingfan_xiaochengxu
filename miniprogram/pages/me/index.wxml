@@ -19,10 +19,11 @@
   </block>
 
   <block wx:else>
-    <view class="profile" bindtap="comingSoon">
-      <view class="avatar-wrap">
+    <view class="profile" bindtap="openEdit">
+      <view class="avatar-wrap" catchtap="openEdit">
         <view class="avatar">{{avatarSeed}}</view>
         <view class="lv-badge">Lv.{{level}}</view>
+        <view class="edit-badge">✎</view>
       </view>
       <view class="profile-info">
         <view class="nickname">{{nickname}} <text class="chevron">›</text></view>
@@ -194,6 +195,58 @@
           <text class="about-text">把专注，种成一片番茄园。\n一款会陪你成长的专注工具。</text>
         </view>
       </block>
+    </view>
+  </view>
+
+  <!-- 编辑资料（点头像 / 点资料卡） -->
+  <view class="mask" wx:if="{{showEdit}}" bindtap="closeEdit">
+    <view class="modal" catchtap="noop">
+      <view class="modal-head">
+        <text class="modal-title">编辑资料</text>
+        <text class="close-x" bindtap="closeEdit">✕</text>
+      </view>
+
+      <view class="editp-ava">
+        <view class="editp-ava-circle">{{editAvatar}}</view>
+        <text class="hint">头像取自昵称首字</text>
+      </view>
+
+      <view class="field">
+        <view class="field-top">
+          <text class="field-label">昵称</text>
+          <text class="field-count {{nickOver ? 'over' : ''}}">{{editNickCount}} / {{maxNick}}</text>
+        </view>
+        <input
+          class="field-input"
+          value="{{editNick}}"
+          placeholder="请输入昵称"
+          placeholder-class="field-ph"
+          confirm-type="done"
+          bindinput="onEditNick"
+          bindblur="onEditNickBlur"
+        />
+      </view>
+
+      <view class="field">
+        <view class="field-top">
+          <text class="field-label">个性签名</text>
+          <text class="field-count {{bioOver ? 'over' : ''}}">{{editBioCount}} / {{maxBio}}</text>
+        </view>
+        <textarea
+          class="field-input field-area"
+          value="{{editBio}}"
+          placeholder="用一句话介绍自己"
+          placeholder-class="field-ph"
+          maxlength="140"
+          bindinput="onEditBio"
+          bindblur="onEditBioBlur"
+        />
+      </view>
+
+      <view class="modal-actions">
+        <view class="btn btn-ghost" bindtap="closeEdit">取消</view>
+        <view class="btn btn-tomato" bindtap="saveEdit">保存</view>
+      </view>
     </view>
   </view>
 </view>

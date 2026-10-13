@@ -155,7 +155,7 @@ Page({
       .slice(0, 10)
       .map((t) => ({ title: t.title, status: t.status, durationMin: t.durationMin }));
     return JSON.stringify({
-      nickname: acc.username || acc.nickname || "",
+      nickname: state.getUser().nickname || acc.username || "",
       todayFocusMinutes: st.focusMinutes || 0,
       pomodoro: st.pomodoroCount || 0,
       streak: state.getProfile().streak || 0,

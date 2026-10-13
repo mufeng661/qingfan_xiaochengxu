@@ -4,7 +4,6 @@ const state = require("../../utils/state");
 const store = require("../../utils/store");
 
 function buildContext() {
-  const acc = auth.getUser() || {};
   const stats = state.getStats();
   const today = store.todayKey();
   const st = stats[today] || { focusMinutes: 0, pomodoroCount: 0, interruptCounts: {} };
@@ -15,7 +14,7 @@ function buildContext() {
     .map((t) => ({ title: t.title, status: t.status, durationMin: t.durationMin }));
   const profile = state.getProfile();
   return JSON.stringify({
-    nickname: acc.username || acc.nickname || "",
+    nickname: state.getUser().nickname || "",
     todayFocusMinutes: st.focusMinutes || 0,
     pomodoro: st.pomodoroCount || 0,
     streak: profile.streak || 0,
@@ -58,8 +57,7 @@ Page({
   },
 
   shortName() {
-    const u = auth.getUser();
-    const n = (u && (u.username || u.nickname)) || "同学";
+    const n = state.getUser().nickname || "同学";
     return n.length > 2 ? n.slice(1) : n;
   },
 

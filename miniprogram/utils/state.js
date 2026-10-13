@@ -2,7 +2,55 @@ const store = require("./store");
 const auth = require("./auth");
 const { call } = require("./api");
 
-const DEFAULT_NEXT = 3000;
+const DEFAULT_NEXT = 200;
+
+// ===== 等级 / 经验体系（三端统一）=====
+// 升到下一级所需经验：200 + (level - 1) * 100
+// L1→L2: 200, L2→L3: 300, L3→L4: 400, L10→L11: 1100 …（Web 端 / 鸿蒙端同一条公式）
+function expForLevel(level) {
+  const lv = Math.max(1, Math.floor(Number(level) || 1));
+  return DEFAULT_NEXT + (lv - 1) * 100;
+}
+
+// 旧档案归一：小程序端早期用的是「3000 起步、每级 ×1.5」的旧标尺，
+// 读到旧值就按进度百分比折算到新标尺（等级不变，进度也不会突飞猛进）。
+// 幂等：第二次读取时 old === need，直接跳过。
+function normalizeLevel(p) {
+  const lv = Math.max(1, Math.floor(Number(p.level) || 1));
+  const need = expForLevel(lv);
+  const old = Math.floor(Number(p.nextLevelExp) || 0);
+  let exp = Math.max(0, Math.floor(Number(p.exp) || 0));
+  if (old > 0 && old !== need && exp <= old) exp = Math.round((exp / old) * need);
+  p.level = lv;
+  p.nextLevelExp = need;
+  while (exp >= p.nextLevelExp) {
+    exp -= p.nextLevelExp;
+    p.level += 1;
+    p.nextLevelExp = expForLevel(p.level);
+  }
+  p.exp = exp;
+  return p;
+}
+
+// 昵称 / 个性签名规格（与 Web 端、鸿蒙端保持一致）
+const MAX_NICK = 12;
+const MAX_BIO = 30;
+const DEFAULT_BIO = "把专注，种成一片番茄园";
+
+// 按 Unicode 码点计数 / 截断 / 取首字，保证 emoji 只算 1 个字且不被劈成半个代理对
+function cpArr(str) {
+  return Array.from(String(str == null ? "" : str));
+}
+function cpLen(str) {
+  return cpArr(str).length;
+}
+function cpCut(str, max) {
+  return cpArr(str).slice(0, max).join("");
+}
+function firstCp(str) {
+  const a = cpArr(str);
+  return a.length ? a[0] : "";
+}
 
 function uid() {
   const u = auth.getUser();
@@ -28,12 +76,38 @@ const DEFAULT_PROFILE = {
 };
 
 function getProfile() {
-  return Object.assign({}, DEFAULT_PROFILE, store.get("qf_profile_" + uid(), {}));
+  const stored = store.get("qf_profile_" + uid(), {});
+  const p = Object.assign({}, DEFAULT_PROFILE, stored);
+  // 等级 / 经验按新标尺归一（旧数据折算 + 攒够就进位），有变化才写回
+  const before = p.level + ":" + p.exp + ":" + p.nextLevelExp;
+  normalizeLevel(p);
+  if (before !== p.level + ":" + p.exp + ":" + p.nextLevelExp) {
+    store.set("qf_profile_" + uid(), p);
+  }
+  return p;
 }
 
 function saveProfile(p) {
   store.set("qf_profile_" + uid(), p);
   if (loggedIn()) call("data.saveProfile", { profile: p }).catch((e) => console.error("[qf cloud]", e));
+}
+
+// 保存昵称 / 个性签名：写进 profile（随 data.saveProfile 推到云端，三端共用同一份档案），
+// 头像取昵称首字。返回 { ok, error } 供页面提示。
+function saveUserProfile(input) {
+  const p = getProfile();
+  const patch = input || {};
+  if (patch.nickname != null) {
+    const nick = cpCut(String(patch.nickname).trim(), MAX_NICK);
+    if (!nick) return { ok: false, error: "昵称不能为空" };
+    p.nickname = nick;
+    p.avatarSeed = firstCp(nick);
+  }
+  if (patch.bio != null) {
+    p.bio = cpCut(String(patch.bio).trim(), MAX_BIO);
+  }
+  saveProfile(p);
+  return { ok: true, profile: p };
 }
 
 // ===== 月度冠军（存于 profile，随 data.saveProfile / data.pull 跨设备同步）=====
@@ -93,19 +167,26 @@ function getUser() {
     ? {
         nickname: acc.username || acc.nickname || "同学",
         phone: acc.phone || "",
-        avatarSeed: acc.avatarSeed || (acc.username || "青").slice(0, 1),
+        avatarSeed: acc.avatarSeed || firstCp(acc.username || "青"),
+        bio: acc.bio || "",
       }
-    : { nickname: "同学", phone: "", avatarSeed: "青" };
-  return Object.assign(base, getProfile());
+    : { nickname: "同学", phone: "", avatarSeed: "青", bio: "" };
+  // profile 里的 nickname / bio / avatarSeed 优先级更高（用户改过名就以改的为准）
+  const p = getProfile();
+  const merged = Object.assign(base, p);
+  // 档案里有昵称就按昵称首字重算头像字，避免「改了名头像字还是旧的」
+  if (p.nickname) merged.avatarSeed = firstCp(p.nickname) || merged.avatarSeed;
+  if (!merged.avatarSeed) merged.avatarSeed = firstCp(merged.nickname) || "青";
+  return merged;
 }
 
 function addExp(n) {
   const p = getProfile();
   p.exp += n;
   while (p.exp >= p.nextLevelExp) {
-    p.level += 1;
     p.exp -= p.nextLevelExp;
-    p.nextLevelExp = Math.floor(p.nextLevelExp * 1.5);
+    p.level += 1;
+    p.nextLevelExp = expForLevel(p.level);
   }
   saveProfile(p);
   return p;
@@ -218,9 +299,9 @@ function signInToday() {
   const gain = p.streak >= 7 ? 15 : 10;
   p.exp += gain;
   while (p.exp >= p.nextLevelExp) {
-    p.level += 1;
     p.exp -= p.nextLevelExp;
-    p.nextLevelExp = Math.floor(p.nextLevelExp * 1.5);
+    p.level += 1;
+    p.nextLevelExp = expForLevel(p.level);
   }
   if ((p.signDates || []).indexOf(today) < 0) {
     p.signDates = (p.signDates || []).concat([today]);
@@ -264,7 +345,7 @@ function pullCloud(force) {
           Number(local.championCount) || 0,
           mergedMonths.length
         );
-        const next = Object.assign({}, remote, {
+        const next = Object.assign({}, local, remote, {
           championMonths: mergedMonths,
           championCount: mergedCount,
         });
@@ -281,10 +362,19 @@ function pullCloud(force) {
 }
 
 module.exports = {
+  expForLevel,
+  normalizeLevel,
+  MAX_NICK,
+  MAX_BIO,
+  DEFAULT_BIO,
+  cpLen,
+  cpCut,
+  firstCp,
   uid,
   getUser,
   getProfile,
   saveProfile,
+  saveUserProfile,
   getChampion,
   recordChampion,
   addExp,

@@ -76,8 +76,7 @@ Page({
   noop() {},
 
   userNickname() {
-    const u = auth.getUser();
-    return (u && (u.username || u.nickname)) || "";
+    return state.getUser().nickname || "";
   },
 
   refresh() {
