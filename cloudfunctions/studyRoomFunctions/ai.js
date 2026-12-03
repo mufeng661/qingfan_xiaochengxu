@@ -2,6 +2,7 @@ const https = require("https");
 const { URL } = require("url");
 const { db } = require("./cloudbase");
 const { ok, fail } = require("./utils");
+const { retrieve, rulesPrompt } = require("./knowledge");
 
 // 第三方大模型接入（B 方案）：OpenAI 兼容 /chat/completions。
 // 密钥只存云函数环境变量，客户端不持有任何密钥。
@@ -98,14 +99,26 @@ async function chat(messages) {
 const SYSTEM_PROMPT = [
   "你是「青番」番茄钟 App 的 AI 助手，专注帮助用户做时间管理、番茄工作法、待办规划与专注复盘。",
   "回答要求：中文；简洁友好，可用短列表；只给可执行建议；不要编造用户没有提供的数据。",
+  "涉及青番自身的规则（连续天数、番茄园、徽章、等级、自习室等）时，一律按「青番规则库」的口径回答，不要用通用说法覆盖。",
+  "用户问「最佳/高效专注时段」时，必须依据 [用户当前数据] 的「真实高效时段」与「分时段专注分布」作答，并说明统计区间（默认近 30 天）；问「今天」时优先用「今天最集中时段」，没有就说明今天样本不足；数据缺失时直说样本不足，绝不编造时间点。",
   "当用户数据不足时，明确说明并给出通用的番茄工作法建议。",
 ].join("");
 
+// 仅当用户明确要求制定计划时附加，要求模型在末尾输出结构化待办 JSON
 const PLAN_INSTRUCTION = [
   "\n\n【重要】用户正在请求制定计划/安排待办。请在正常回复的最后，追加一个 JSON 代码块（用 ```json 包裹），格式：",
   '{"todos":[{"title":"任务标题","durationMin":25,"difficulty":"easy|medium|hard"}]}',
   "要求：2-6 条、具体可执行的小任务；durationMin 取 15/25/45/60 之一。除该代码块外不要再输出其它 JSON。",
 ].join("");
+
+// 卡片消息：会话里除文字气泡外，还支持工单/活动/通知三种结构化卡片
+const CARD_INSTRUCTION = [
+  "\n\n【卡片输出】当回复适合用卡片呈现时，在正文末尾追加一个 JSON 代码块（用 ```json 包裹），格式：",
+  '{"card":{"kind":"ticket|activity|notice","tag":"工单 · 待处理","title":"一句话标题","lines":["优先级：普通","处理时限：24 小时内"],"action":"查看详情"}}',
+  "规则：ticket=用户报障/反馈进度，activity=活动/挑战/打卡，notice=规则变更/系统提醒；lines 2-4 条「键：值」，每条不超过 24 字；",
+  "普通问答不要输出卡片；一次最多 1 张卡；正文不要重复卡片里的全部字段。",
+].join("");
+
 
 function contextText(context) {
   if (!context) return "";
@@ -128,6 +141,15 @@ function contextText(context) {
   push("今日番茄数", obj.pomodoro);
   push("连续天数", obj.streak);
   push("本周专注分钟", obj.weekFocusMinutes);
+  push("近30天专注分钟", obj.focusTotalMinutes);
+  push("近30天有记录天数", obj.focusDays);
+  push("今天最集中时段(2小时窗口)", obj.todayBestSlot);
+  if (Array.isArray(obj.bestFocusSlots) && obj.bestFocusSlots.length) {
+    parts.push("真实高效时段(按时长排序)：" + obj.bestFocusSlots.join("、"));
+  }
+  if (Array.isArray(obj.focusByHour) && obj.focusByHour.length) {
+    parts.push("分时段专注分布：" + obj.focusByHour.join("；"));
+  }
   push("常见打断原因", Array.isArray(obj.interruptReasons) ? obj.interruptReasons.join("、") : "");
   if (Array.isArray(obj.tasks) && obj.tasks.length) {
     const tasks = obj.tasks.slice(0, 20).map((t) => {
@@ -141,9 +163,23 @@ function contextText(context) {
   return parts.length ? "\n\n[用户当前数据]\n" + parts.join("\n") : "";
 }
 
-function buildMessages(params) {
+function lastUserText(messages) {
+  const history = Array.isArray(messages) ? messages : [];
+  for (let i = history.length - 1; i >= 0; i--) {
+    const m = history[i];
+    if (m && m.role === "user" && typeof m.content === "string") return m.content;
+  }
+  return "";
+}
+
+function buildMessages(params, rules) {
   const plan = params.wantPlan === true || params.wantPlan === "true";
-  const system = SYSTEM_PROMPT + (plan ? PLAN_INSTRUCTION : "") + contextText(params.context);
+  const system =
+    SYSTEM_PROMPT +
+    (plan ? PLAN_INSTRUCTION : "") +
+    CARD_INSTRUCTION +
+    rulesPrompt(rules || []) +
+    contextText(params.context);
   const messages = [{ role: "system", content: system }];
   const history = Array.isArray(params.messages) ? params.messages : [];
   history.slice(-MAX_HISTORY).forEach((m) => {
@@ -159,32 +195,73 @@ function buildMessages(params) {
   return messages;
 }
 
-function extractPlan(text) {
-  const src = String(text || "");
-  const m = src.match(/```json\s*([\s\S]*?)```/i);
-  if (!m) return { reply: src.trim(), todos: [] };
-  let parsed = null;
-  try {
-    parsed = JSON.parse(m[1]);
-  } catch (error) {
-    parsed = null;
-  }
-  const reply = src.replace(m[0], "").trim();
-  const todos = [];
-  if (parsed && Array.isArray(parsed.todos)) {
-    parsed.todos.slice(0, 8).forEach((t) => {
-      if (!t) return;
-      const title = String(t.title || "").trim().slice(0, 60);
-      if (!title) return;
-      let dur = parseInt(t.durationMin, 10);
-      if (!Number.isFinite(dur) || dur < 1 || dur > 600) dur = 25;
-      const diff = t.difficulty === "easy" || t.difficulty === "hard" ? t.difficulty : "medium";
-      todos.push({ title, durationMin: dur, difficulty: diff });
-    });
-  }
-  return { reply: reply || src.trim(), todos };
+function normalizeTodos(list) {
+  const out = [];
+  if (!Array.isArray(list)) return out;
+  list.slice(0, 8).forEach((t) => {
+    if (!t) return;
+    const title = String(t.title || "").trim().slice(0, 60);
+    if (!title) return;
+    let dur = parseInt(t.durationMin, 10);
+    if (!Number.isFinite(dur) || dur < 1 || dur > 600) dur = 25;
+    const diff = t.difficulty === "easy" || t.difficulty === "hard" ? t.difficulty : "medium";
+    out.push({ title, durationMin: dur, difficulty: diff });
+  });
+  return out;
 }
 
+// 卡片字段做白名单与长度收敛，避免模型输出脏数据撑爆客户端布局
+function normalizeCard(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const kind =
+    raw.kind === "ticket" || raw.kind === "activity" || raw.kind === "notice" ? raw.kind : "";
+  if (!kind) return null;
+  const title = String(raw.title || "").trim().slice(0, 40);
+  if (!title) return null;
+  const lines = [];
+  if (Array.isArray(raw.lines)) {
+    raw.lines.slice(0, 5).forEach((line) => {
+      const text = String(line || "").trim().slice(0, 60);
+      if (text) lines.push(text);
+    });
+  }
+  return {
+    kind,
+    tag: String(raw.tag || "").trim().slice(0, 20),
+    title,
+    lines,
+    action: String(raw.action || "").trim().slice(0, 24),
+  };
+}
+
+// 从模型回复里提取 ```json``` 结构化块：todos（计划）与 card（卡片）
+function extractStructured(text) {
+  const src = String(text || "");
+  const re = /```json\s*([\s\S]*?)```/gi;
+  let match = re.exec(src);
+  let reply = src;
+  let todos = [];
+  let card = null;
+  while (match !== null) {
+    let parsed = null;
+    try {
+      parsed = JSON.parse(match[1]);
+    } catch (error) {
+      parsed = null;
+    }
+    if (parsed) {
+      if (todos.length === 0 && Array.isArray(parsed.todos)) todos = normalizeTodos(parsed.todos);
+      if (!card && parsed.card) card = normalizeCard(parsed.card);
+      reply = reply.replace(match[0], "");
+    }
+    match = re.exec(src);
+  }
+  return { reply: reply.trim() || src.trim(), todos, card };
+}
+
+// ===== 按用户每日配额 + 频率限制（服务端权威） =====
+//   AI_DAILY_LIMIT     每人每天最大调用次数（默认 50）
+//   AI_MIN_INTERVAL_MS 两次调用最小间隔毫秒（默认 8000）
 function limits() {
   return {
     daily: Number(process.env.AI_DAILY_LIMIT || 50) || 50,
@@ -216,6 +293,7 @@ async function readUsage(userId, day) {
   return rows.length ? rows[0] : null;
 }
 
+// 校验并计数；DB 异常时 fail-open（放行），避免拖垮 AI 功能
 async function checkAndCount(userId) {
   const { daily, interval } = limits();
   const day = dateKey();
@@ -261,14 +339,22 @@ async function aiChat(params, ctx) {
   const userId = ctx.userId || "";
   if (!userId) return fail("请先登录后再使用 AI 助手", "NO_USER");
   if (!aiReady()) return fail("AI 服务尚未配置", "AI_NOT_CONFIGURED");
-  const messages = buildMessages(params);
+  // RAG：按当前提问检索青番规则库，命中规则拼进 system prompt
+  const prompt = String(params.prompt || "").trim();
+  const rules = retrieve(prompt || lastUserText(params.messages), 3);
+  const messages = buildMessages(params, rules);
   if (messages.length < 2) return fail("请输入你想问的内容", "EMPTY_PROMPT");
   const gate = await checkAndCount(userId);
   if (!gate.ok) return fail(gate.message, gate.code);
   try {
     const reply = await chat(messages);
-    const parsed = extractPlan(reply);
-    return ok({ reply: parsed.reply, todos: parsed.todos });
+    const parsed = extractStructured(reply);
+    return ok({
+      reply: parsed.reply,
+      todos: parsed.todos,
+      card: parsed.card,
+      refs: rules.map((r) => r.title),
+    });
   } catch (error) {
     console.error("[studyRoomFunctions] ai.chat error:", error.message);
     return fail("AI 暂时不可用：" + (error.message || "请稍后重试"), "AI_ERROR");
@@ -284,9 +370,11 @@ async function aiInsight(params, ctx) {
   if (!aiReady()) return fail("AI 服务尚未配置", "AI_NOT_CONFIGURED");
   const gate = await checkAndCount(userId);
   if (!gate.ok) return fail(gate.message, gate.code);
+  const promptText = String(params.prompt || INSIGHT_PROMPT);
+  const rules = retrieve(promptText, 2);
   const messages = [
-    { role: "system", content: SYSTEM_PROMPT + contextText(params.context) },
-    { role: "user", content: String(params.prompt || INSIGHT_PROMPT).slice(0, MAX_CONTENT) },
+    { role: "system", content: SYSTEM_PROMPT + rulesPrompt(rules) + contextText(params.context) },
+    { role: "user", content: promptText.slice(0, MAX_CONTENT) },
   ];
   try {
     const reply = await chat(messages);

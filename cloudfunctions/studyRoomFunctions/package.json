@@ -10,6 +10,7 @@
   "license": "ISC",
   "dependencies": {
     "@cloudbase/node-sdk": "^3.18.3",
+    "nodemailer": "^6.9.16",
     "wx-server-sdk": "~2.4.0"
   }
 }
