@@ -7,45 +7,29 @@
   </view>
 
   <view class="panel">
-    <view class="tabs">
-      <view class="tab {{mode === 'login' ? 'active' : ''}}" data-mode="login" bindtap="switchMode">登录</view>
-      <view class="tab {{mode === 'register' ? 'active' : ''}}" data-mode="register" bindtap="switchMode">注册</view>
+    <view style="font-size:24rpx;color:#84917d;line-height:1.6;margin-bottom:8rpx;">输入邮箱获取验证码，未注册将自动创建账号</view>
+
+    <view class="field">
+      <input class="field-input" type="text" placeholder="邮箱地址" placeholder-class="ph" value="{{email}}" bindinput="onEmail" maxlength="128" />
+    </view>
+    <view class="field">
+      <input class="field-input" type="number" placeholder="6 位验证码" placeholder-class="ph" value="{{code}}" bindinput="onCode" maxlength="6" />
+      <view bindtap="sendCode" style="margin-left:16rpx;flex-shrink:0;font-size:24rpx;color:#4c7a3e;background:rgba(110,155,87,0.12);padding:12rpx 20rpx;border-radius:16rpx;">{{sending ? '发送中…' : (countdown > 0 ? countdown + 's' : '获取验证码')}}</view>
+    </view>
+    <view class="field">
+      <input class="field-input" placeholder="昵称（首次登录可留空）" placeholder-class="ph" value="{{username}}" bindinput="onUsername" maxlength="20" />
     </view>
 
-    <block wx:if="{{mode === 'login'}}">
-      <view class="field">
-        <text class="prefix">+86</text>
-        <input class="field-input" type="number" placeholder="手机号" placeholder-class="ph" value="{{phone}}" bindinput="onPhone" maxlength="20" />
+    <view class="agree" bindtap="toggleAgree">
+      <view class="agree-box {{agreed ? 'checked' : ''}}">
+        <text wx:if="{{agreed}}" class="agree-tick">✓</text>
       </view>
-      <view class="field">
-        <input class="field-input" password placeholder="密码" placeholder-class="ph" value="{{password}}" bindinput="onPassword" maxlength="20" />
-      </view>
-      <view class="submit" bindtap="doLogin">{{loading ? '登录中…' : '登录'}}</view>
-      <view class="tip">演示账号：13800008888 · 密码 123456</view>
-    </block>
+      <view class="agree-text">我已阅读并同意</view>
+      <text class="agree-link" catchtap="goAgreement">《用户协议》</text>
+      <view class="agree-text">与</view>
+      <text class="agree-link" catchtap="goPrivacy">《隐私政策》</text>
+    </view>
 
-    <block wx:else>
-      <view class="field">
-        <input class="field-input" placeholder="用户名" placeholder-class="ph" value="{{username}}" bindinput="onUsername" maxlength="20" />
-      </view>
-      <view class="field">
-        <text class="prefix">+86</text>
-        <input class="field-input" type="number" placeholder="手机号" placeholder-class="ph" value="{{phone}}" bindinput="onPhone" maxlength="20" />
-      </view>
-      <view class="field">
-        <input class="field-input" password placeholder="密码（至少 6 位）" placeholder-class="ph" value="{{password}}" bindinput="onPassword" maxlength="20" />
-      </view>
-      <view class="field">
-        <input class="field-input" password placeholder="确认密码" placeholder-class="ph" value="{{confirmPwd}}" bindinput="onConfirm" maxlength="20" />
-      </view>
-      <view class="field">
-        <input class="field-input code-input" type="number" placeholder="验证码" placeholder-class="ph" value="{{code}}" bindinput="onCode" maxlength="6" />
-        <text class="code-btn {{sending ? 'disabled' : ''}}" bindtap="sendCode">{{sending ? countdown + 's' : '获取验证码'}}</text>
-      </view>
-      <view class="submit" bindtap="doRegister">{{loading ? '注册中…' : '注册'}}</view>
-      <view class="tip">演示验证码：1234</view>
-    </block>
-
-    <view class="agree">登录即代表同意《用户协议》与《隐私政策》</view>
+    <view class="submit" bindtap="doLogin">{{loading ? '登录中…' : '登录 / 注册'}}</view>
   </view>
 </view>
