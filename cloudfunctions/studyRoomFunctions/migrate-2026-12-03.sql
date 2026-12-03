@@ -1,4 +1,4 @@
--- 青番 · 已有库升级脚本（2026-12-03）
+-- 青番 · 已有库升级脚本（2026-12-03 起，含 12-04 补齐）
 --
 -- ⚠️ CloudBase 的「SQL 编辑器」一次只执行一条语句：把下面多条整段粘贴进去，
 --    执行到第二条就会报 1064（near 'ALTER TABLE ...'）。
@@ -7,19 +7,33 @@
 -- 报错对照：
 --   1060 Duplicate column name  → 该列已存在，跳过这条
 --   1061 Duplicate key name     → 该索引已存在，跳过这条
+--   1062 Duplicate entry        → 存在重复值（多见于 join_code），先按 1.3a 去重
 --   其它报错请把语句和报错一起发出来
 --
--- 新环境不要跑本文件，直接按 schema.sql 逐条建表。
+-- 新环境不要跑本文件，直接按 schema.sql 逐条建表（本文件末尾的结构已与 schema.sql 对齐）。
 
 -- ---------------------------------------------------------------------------
 -- 1. rooms_self：8 位加入码 + 每日最低专注分钟
 -- ---------------------------------------------------------------------------
 
 -- 1.1
-ALTER TABLE rooms_self ADD COLUMN join_code CHAR(8) NULL;
+ALTER TABLE rooms_self ADD COLUMN join_code VARCHAR(8) NULL;
 
 -- 1.2
-ALTER TABLE rooms_self ADD COLUMN daily_min INT NOT NULL DEFAULT 0;
+ALTER TABLE rooms_self ADD COLUMN daily_min INT NOT NULL DEFAULT 30;
+
+-- 1.3a 仅当 1.3 报 1062（加入码重复）时先执行本句去重：保留每个 join_code 的最小 id，
+--      其余重复行重新生成随机码。唯一条目不受影响。
+UPDATE rooms_self
+SET join_code = UPPER(SUBSTRING(MD5(CONCAT('qf-', room_no, '-', id, '-', RAND())), 1, 8))
+WHERE join_code IS NOT NULL AND join_code <> ''
+  AND id NOT IN (
+    SELECT keep_id FROM (
+      SELECT MIN(id) AS keep_id FROM rooms_self
+      WHERE join_code IS NOT NULL AND join_code <> ''
+      GROUP BY join_code
+    ) k
+  );
 
 -- 1.3
 ALTER TABLE rooms_self ADD UNIQUE KEY uk_rooms_join_code (join_code);
@@ -56,7 +70,7 @@ ALTER TABLE room_members_self ADD COLUMN last_active_at BIGINT NULL;
 -- 2.9
 ALTER TABLE room_members_self ADD COLUMN updated_at BIGINT NULL;
 
--- 2.10 旧版把 room_id 建成 CHAR(36)（UUID 时代），现在存 6 位房间号，统一成 VARCHAR(32)。
+-- 2.10 旧版把 room_id 建成 CHAR(36)（UUID 时代），现在存房间号，统一成 VARCHAR(32)。
 --      已有数据是 6 位字符串，长度收窄不会丢内容；已宽于 32 时跳过即可。
 ALTER TABLE room_members_self MODIFY COLUMN room_id VARCHAR(32) NOT NULL;
 
@@ -65,16 +79,13 @@ ALTER TABLE room_members_self MODIFY COLUMN room_id VARCHAR(32) NOT NULL;
 --    一条完整的 CREATE，直接整条执行。
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS user_data_self (
-  id         BIGINT       NOT NULL AUTO_INCREMENT,
   user_id    VARCHAR(128) NOT NULL,
   tasks      LONGTEXT     NULL,
   records    LONGTEXT     NULL,
   stats      LONGTEXT     NULL,
   profile    LONGTEXT     NULL,
-  created_at BIGINT       NULL,
   updated_at BIGINT       NULL,
-  PRIMARY KEY (id),
-  UNIQUE KEY uk_user_data_user (user_id)
+  PRIMARY KEY (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ---------------------------------------------------------------------------
@@ -100,3 +111,40 @@ CREATE TABLE IF NOT EXISTS ai_usage_self (
 UPDATE rooms_self
 SET join_code = UPPER(SUBSTRING(MD5(CONCAT('qf-', room_no, '-', IFNULL(created_at, 0))), 1, 8))
 WHERE join_code IS NULL OR join_code = '';
+
+-- ---------------------------------------------------------------------------
+-- 6. 2026-12-04 补齐（邮箱登录 / 成员昵称 / 专注日历 / 默认值）
+-- ---------------------------------------------------------------------------
+
+-- 6.1 users_self.phone：邮箱登录复用 phone 列，需放宽到 128 且非空。
+--     ⚠️ 若库内已有 NULL 手机号账号，先补值再执行本句，否则会报 1138。
+ALTER TABLE users_self MODIFY COLUMN phone VARCHAR(128) NOT NULL;
+
+-- 6.2 邮箱验证码表（邮箱登录必需；缺失会导致 auth.email.* 直接失败）
+CREATE TABLE IF NOT EXISTS email_codes_self (
+  email      VARCHAR(128) NOT NULL,
+  code       VARCHAR(8)   NOT NULL,
+  expire_at  BIGINT       NOT NULL,
+  used       TINYINT      NOT NULL DEFAULT 0,
+  created_at BIGINT       NULL,
+  PRIMARY KEY (email)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 6.3 成员昵称（room.get 优先用成员表昵称，缺失再 join users_self.username）
+ALTER TABLE room_members_self ADD COLUMN nickname VARCHAR(50) NULL;
+
+-- 6.4 成员专注日历（JSON 数组，结算时写入）
+ALTER TABLE room_members_self ADD COLUMN focus_days JSON NULL;
+
+-- 6.5 daily_min 默认值统一为 30（早期脚本建成了 0）
+ALTER TABLE rooms_self MODIFY COLUMN daily_min INT NOT NULL DEFAULT 30;
+
+-- 6.6 room_no 去掉默认 ''（早期默认值在 UNIQUE 下会在漏写时产生冲突）
+ALTER TABLE rooms_self MODIFY COLUMN room_no VARCHAR(32) NOT NULL;
+
+-- 6.7 user_data_self 若早期被建成 JSON 列，统一转 LONGTEXT（写入更宽容）
+ALTER TABLE user_data_self
+  MODIFY COLUMN tasks   LONGTEXT NULL,
+  MODIFY COLUMN records LONGTEXT NULL,
+  MODIFY COLUMN stats   LONGTEXT NULL,
+  MODIFY COLUMN profile LONGTEXT NULL;
