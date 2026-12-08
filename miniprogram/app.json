@@ -6,6 +6,7 @@
     "pages/data/index",
     "pages/me/index",
     "pages/login/index",
+    "pages/register/index",
     "pages/ai/index",
     "pages/help/index",
     "pages/about/index",

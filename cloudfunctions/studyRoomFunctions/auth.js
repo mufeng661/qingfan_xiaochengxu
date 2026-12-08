@@ -274,4 +274,102 @@ async function emailVerify(params) {
   return ok({ token: signToken(email), user: publicUser(userRow) });
 }
 
-module.exports = { register, login, profile, emailSendCode, emailVerify };
+// 邮箱 + 密码登录（常规登录）
+async function emailLogin(params) {
+  const email = normalizeEmail(params.email);
+  const password = String(params.password || "");
+  if (!isEmail(email)) return fail("请输入正确的邮箱地址", "BAD_EMAIL");
+  if (!password) return fail("请输入密码", "BAD_PASSWORD");
+
+  const row = await findUser(email);
+  if (!row) return fail("该邮箱尚未注册，请先注册", "NO_ACCOUNT");
+  if (!row.password_hash) {
+    return fail("该账号还未设置密码，请点「立即注册」用验证码补设密码", "NO_PASSWORD");
+  }
+  if (!verifyPassword(password, row.password_salt, row.password_hash)) {
+    return fail("邮箱或密码错误", "BAD_CREDENTIALS");
+  }
+  return ok({ token: signToken(email), user: publicUser(row) });
+}
+
+// 邮箱注册：验证码 + 密码 + 昵称
+// 兼容旧版「验证码登录」自动创建的无密码账号：本次注册可直接为其补设密码/昵称。
+async function emailRegister(params) {
+  const email = normalizeEmail(params.email);
+  const code = String(params.code || "").trim();
+  const password = String(params.password || "");
+  const username = String(params.username || "").trim();
+
+  if (!isEmail(email)) return fail("请输入正确的邮箱地址", "BAD_EMAIL");
+  if (!/^\d{6}$/.test(code)) return fail("请输入 6 位验证码", "BAD_CODE");
+  if (password.length < 6) return fail("密码至少 6 位", "BAD_PASSWORD");
+  if (!username) return fail("请输入昵称", "BAD_USERNAME");
+  if (username.length > 12) return fail("昵称不能超过 12 个字", "USERNAME_TOO_LONG");
+
+  let row = await findUser(email);
+  if (row && row.password_hash) return fail("该邮箱已注册，请直接登录", "EMAIL_EXISTS");
+
+  const record = await findCode(email);
+  if (!record) return fail("请先获取验证码", "NO_CODE");
+  if (record.used) return fail("验证码已使用，请重新获取", "CODE_USED");
+  if (now() > Number(record.expire_at)) return fail("验证码已过期，请重新获取", "CODE_EXPIRED");
+  if (String(record.code) !== code) return fail("验证码不正确", "CODE_WRONG");
+
+  await db.from("email_codes_self").update({ used: 1 }).eq("email", email);
+
+  const hashed = hashPassword(password);
+  const timestamp = now();
+  const avatarSeed = username.slice(0, 1) || email.slice(0, 1);
+
+  if (row) {
+    const upd = await db
+      .from("users_self")
+      .update({
+        username,
+        password_hash: hashed.hash,
+        password_salt: hashed.salt,
+        avatar_seed: avatarSeed,
+        updated_at: timestamp,
+      })
+      .eq("id", row.id)
+      .select();
+    if (upd.error) throw new Error(upd.error.message || "注册失败");
+    const updated = upd.data && upd.data[0]
+      ? upd.data[0]
+      : Object.assign({}, row, { username, avatar_seed: avatarSeed, password_hash: hashed.hash, password_salt: hashed.salt });
+    return ok({ token: signToken(email), user: publicUser(updated) });
+  }
+
+  const insert = await db
+    .from("users_self")
+    .insert([
+      {
+        phone: email,
+        username,
+        password_hash: hashed.hash,
+        password_salt: hashed.salt,
+        avatar_seed: avatarSeed,
+        bio: "把专注，种成一片番茄园",
+        created_at: timestamp,
+        updated_at: timestamp,
+      },
+    ])
+    .select();
+  if (insert.error) throw new Error(insert.error.message || "注册失败");
+
+  const created =
+    insert.data && insert.data[0]
+      ? insert.data[0]
+      : { id: 0, phone: email, username, avatar_seed: avatarSeed, bio: "把专注，种成一片番茄园", created_at: timestamp };
+  return ok({ token: signToken(email), user: publicUser(created) });
+}
+
+module.exports = {
+  register,
+  login,
+  profile,
+  emailSendCode,
+  emailVerify,
+  emailLogin,
+  emailRegister,
+};

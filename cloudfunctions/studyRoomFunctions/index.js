@@ -805,6 +805,8 @@ const handlers = {
   "auth.profile": auth.profile,
   "auth.email.sendCode": auth.emailSendCode,
   "auth.email.verify": auth.emailVerify,
+  "auth.email.login": auth.emailLogin,
+  "auth.email.register": auth.emailRegister,
   "data.pull": data.pull,
   "data.saveTasks": data.saveTasks,
   "data.saveStats": data.saveStats,

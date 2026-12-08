@@ -1,0 +1,128 @@
+/**pages/register/index.wxss**/
+page {
+  height: 100%;
+}
+
+.page {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  background: linear-gradient(180deg, #f7faf2 0%, #eaf1e2 100%);
+  box-sizing: border-box;
+  padding-top: env(safe-area-inset-top);
+}
+
+.brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 40rpx;
+  padding-bottom: 16rpx;
+}
+
+.logo {
+  font-size: 96rpx;
+  line-height: 1;
+}
+
+.brand-name {
+  font-family: serif;
+  font-size: 44rpx;
+  color: #2c3a28;
+  letter-spacing: 3rpx;
+  margin-top: 10rpx;
+}
+
+.brand-sub {
+  font-size: 20rpx;
+  color: #b4bfae;
+  letter-spacing: 6rpx;
+  margin-top: 8rpx;
+}
+
+.panel {
+  padding: 0 68rpx calc(60rpx + env(safe-area-inset-bottom));
+}
+
+.field {
+  display: flex;
+  align-items: center;
+  height: 100rpx;
+  padding: 0 32rpx;
+  background-color: rgba(255, 255, 255, 0.6);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+  border: 2rpx solid rgba(255, 255, 255, 0.7);
+  border-radius: 28rpx;
+  margin-top: 24rpx;
+  box-sizing: border-box;
+}
+
+.field-input {
+  flex: 1;
+  font-size: 30rpx;
+  color: #2c3a28;
+}
+
+.ph {
+  color: #b4bfae;
+}
+
+.submit {
+  height: 100rpx;
+  line-height: 100rpx;
+  text-align: center;
+  border-radius: 28rpx;
+  background-color: #6e9b57;
+  color: #ffffff;
+  font-size: 30rpx;
+  font-weight: bold;
+  letter-spacing: 8rpx;
+  margin-top: 36rpx;
+  box-shadow: 0 16rpx 36rpx rgba(110, 155, 87, 0.32);
+}
+
+/* 用户协议 / 隐私政策：可勾选 */
+.agree {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  margin-top: 28rpx;
+  font-size: 22rpx;
+  color: #b4bfae;
+}
+
+.agree-box {
+  width: 30rpx;
+  height: 30rpx;
+  margin-right: 10rpx;
+  border: 2rpx solid #b4bfae;
+  border-radius: 50%;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.agree-box.checked {
+  background-color: #6e9b57;
+  border-color: #6e9b57;
+}
+
+.agree-tick {
+  font-size: 20rpx;
+  color: #ffffff;
+  line-height: 1;
+}
+
+.agree-text {
+  font-size: 22rpx;
+  color: #b4bfae;
+}
+
+.agree-link {
+  font-size: 22rpx;
+  color: #4c7a3e;
+}
