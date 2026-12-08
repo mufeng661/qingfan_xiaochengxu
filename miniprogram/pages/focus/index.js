@@ -15,6 +15,14 @@ const NOISES = [
   { key: "mute", name: "静音", icon: "🔇" },
 ];
 
+// 未走「提前退出」弹窗、直接返回页面时的打断原因
+const EXIT_REASON = "提前退出";
+
+// 离开青番（小程序切后台 / 锁屏）累计超过该秒数时：
+// - 回到前台会提示「这段时间算专注吗」
+// - 到点时不再自动计入番茄，改为让用户自证
+const AWAY_ASK_SEC = 60;
+
 Page({
   data: {
     taskId: "",
@@ -40,6 +48,8 @@ Page({
     quitReason: "临时有事",
     reasons: ["临时有事", "手机打断", "失去状态", "饿了/累了", "其它"],
     pomodoroNo: 1,
+    // 打开后 page-container 会拦住右滑手势 / 返回键，用于弹「提前退出」确认
+    guardBack: false,
   },
 
   onLoad(options) {
@@ -51,6 +61,13 @@ Page({
     this.startTs = 0;
     this.timerId = null;
     this.ctx = null;
+    // 本次专注是否已经落库，避免「完成 / 主动退出」后 onUnload 再算一次
+    this.finished = false;
+    // 离开青番的累计秒数 + 本次进入后台的时刻
+    this.awaySec = 0;
+    this.awayStart = 0;
+    // 到点后正在等用户确认「算不算数」
+    this.pendingFinish = false;
 
     const stats = state.getStats();
     const today = stats[store.todayKey()];
@@ -87,7 +104,54 @@ Page({
   },
 
   onUnload() {
-    this.pauseTimer();
+    // 兜底：万一页面仍被直接销毁（拦截被绕过、鸿蒙端不支持拦截等），
+    // 这里补记一次「提前退出」，避免本次专注被静默丢弃。
+    this.stopTimer();
+    if (this.finished) return;
+    if (this.data.running && this.startTs) {
+      this.elapsedSec = Math.min(this.data.durationSec, Math.floor((Date.now() - this.startTs) / 1000));
+    }
+    if (this.elapsedSec > 0) {
+      this.recordFocusResult(false, EXIT_REASON);
+    }
+  },
+
+  // 小程序进入后台（切到其它 App / 锁屏）：微信会挂起小程序，JS 定时器暂停。
+  // 这里只记下离开时刻，回前台用 Date.now() 一次性追平，不依赖定时器真的在跑。
+  onHide() {
+    if (this.data.running && !this.finished && !this.pendingFinish && !this.awayStart) {
+      this.awayStart = Date.now();
+    }
+  },
+
+  onShow() {
+    if (this.shouldGuardBack()) {
+      this.setData({ guardBack: true });
+    }
+    if (!this.awayStart || this.finished) return;
+    const away = Math.max(0, Math.floor((Date.now() - this.awayStart) / 1000));
+    this.awayStart = 0;
+    if (!away) return;
+    this.awaySec = (this.awaySec || 0) + away;
+    // 立刻追平计时（后台期间可能已经到点）
+    this.tick();
+    if (away >= AWAY_ASK_SEC && this.data.running && !this.pendingFinish && this.data.remainingSec > 0) {
+      this.askAwayBack(away);
+    }
+  },
+
+  // 离开较久后回来：让用户自证这段时间是否在专注
+  askAwayBack(away) {
+    const min = Math.max(1, Math.round(away / 60));
+    wx.showModal({
+      title: "欢迎回来",
+      content: "你离开青番约 " + min + " 分钟。这段时间算专注吗？",
+      confirmText: "继续专注",
+      cancelText: "记为中断",
+      success: (r) => {
+        if (!r.confirm) this.finishFocus(false, "离开青番");
+      },
+    });
   },
 
   noop() {},
@@ -155,28 +219,78 @@ Page({
     }
   },
 
-  startTimer() {
-    if (this.data.running) return;
-    this.setData({ running: true, statusText: "专注进行中" });
-    this.reportRoomStart();
-    this.startTs = Date.now() - this.elapsedSec * 1000;
-    this.timerId = setInterval(() => {
-      const elapsed = Math.floor((Date.now() - this.startTs) / 1000);
-      this.elapsedSec = Math.min(this.data.durationSec, elapsed);
-      const remaining = Math.max(0, this.data.durationSec - elapsed);
-      this.setData({ remainingSec: remaining, timeText: store.formatMMSS(remaining) });
-      this.drawRing();
-      if (remaining <= 0) {
-        this.finishFocus(true, "");
-      }
-    }, 250);
+  // 返回拦截：page-container 是唯一能拦住「右滑手势」的方案
+  // （wx.enableAlertBeforeUnload 官方明确「手势滑动返回时不做拦截」）。
+  // 用户右滑 / 按安卓物理返回键 / 触发 navigateBack 时先走到这里，弹「提前退出」确认。
+  onGuardBeforeLeave() {
+    // 确认框已经弹着了，只需吃掉这一次返回动作，不重复弹
+    if (this.data.showQuit) {
+      this.setData({ guardBack: false });
+      return;
+    }
+    this.requestExit();
   },
 
-  pauseTimer() {
+  startTimer() {
+    if (this.data.running) return;
+    this.setData({ running: true, statusText: "专注进行中", guardBack: true });
+    this.reportRoomStart();
+    this.startTs = Date.now() - this.elapsedSec * 1000;
+    // 前台专注时尽量保持亮屏，减少锁屏导致的挂起（切到其它 App 仍会挂起）
+    wx.setKeepScreenOn({ keepScreenOn: true, fail: () => {} });
+    this.timerId = setInterval(() => this.tick(), 250);
+  },
+
+  // 以 startTs 为准计算进度：即使定时器在后台被挂起，回前台也能立刻追平
+  tick() {
+    if (!this.data.running) return;
+    const elapsed = Math.floor((Date.now() - this.startTs) / 1000);
+    this.elapsedSec = Math.min(this.data.durationSec, elapsed);
+    const remaining = Math.max(0, this.data.durationSec - elapsed);
+    this.setData({ remainingSec: remaining, timeText: store.formatMMSS(remaining) });
+    this.drawRing();
+    if (remaining <= 0 && !this.pendingFinish) {
+      this.onDue();
+    }
+  },
+
+  // 到点：若中途离开过较久，不自动计入番茄，先让用户自证
+  onDue() {
+    this.stopTimer();
+    this.setData({ running: false, statusText: "已到点" });
+    const away = this.awaySec || 0;
+    if (away >= AWAY_ASK_SEC) {
+      this.pendingFinish = true;
+      const min = Math.max(1, Math.round(away / 60));
+      wx.showModal({
+        title: "这次专注算数吗？",
+        content: "本次有约 " + min + " 分钟不在青番。",
+        confirmText: "计入番茄",
+        cancelText: "记为中断",
+        success: (r) => {
+          this.pendingFinish = false;
+          if (r.confirm) {
+            this.finishFocus(true, "");
+          } else {
+            this.finishFocus(false, "离开青番");
+          }
+        },
+      });
+      return;
+    }
+    this.finishFocus(true, "");
+  },
+
+  stopTimer() {
     if (this.timerId) {
       clearInterval(this.timerId);
       this.timerId = null;
     }
+    wx.setKeepScreenOn({ keepScreenOn: false, fail: () => {} });
+  },
+
+  pauseTimer() {
+    this.stopTimer();
     if (this.data.running) {
       this.setData({ running: false, statusText: this.elapsedSec > 0 ? "已暂停" : "准备开始" });
     }
@@ -231,25 +345,35 @@ Page({
 
   requestExit() {
     if (this.elapsedSec === 0 && !this.data.running) {
-      wx.navigateBack();
+      this.setData({ guardBack: false });
+      setTimeout(() => wx.navigateBack(), 80);
       return;
     }
-    this.setData({ showQuit: true });
+    // 弹确认框时先收起拦截层，避免它盖住弹窗
+    this.setData({ showQuit: true, guardBack: false });
   },
   closeQuit() {
-    this.setData({ showQuit: false });
+    // 选择继续专注：重新打开返回拦截，下次退出仍会先弹确认
+    this.setData({ showQuit: false, guardBack: this.shouldGuardBack() });
   },
   pickReason(e) {
     this.setData({ quitReason: e.currentTarget.dataset.r });
   },
   confirmExit() {
-    this.setData({ showQuit: false });
+    this.setData({ showQuit: false, guardBack: false });
     this.finishFocus(false, this.data.quitReason);
     wx.showToast({ title: "已提前退出，本次不计入番茄", icon: "none" });
   },
 
-  finishFocus(success, reason) {
-    this.pauseTimer();
+  // 有专注进度且尚未落库时才需要拦截返回
+  shouldGuardBack() {
+    return !this.finished && (this.data.running || this.elapsedSec > 0);
+  },
+
+  // 只落库、不跳转：完成弹窗、提前退出弹窗、直接返回页面都走这里
+  recordFocusResult(success, reason) {
+    this.finished = true;
+    this.stopTimer();
     const elapsedMin = Math.floor(this.elapsedSec / 60);
     this.reportRoomFocus(elapsedMin);
     const today = store.todayKey();
@@ -278,9 +402,17 @@ Page({
       interruptReason: reason || "",
       backgroundKey: this.data.bgKey,
       whiteNoise: this.data.noiseKey,
+      awaySec: this.awaySec || 0,
     });
     state.saveRecords(records);
 
+    state.recomputeStreak();
+  },
+
+  finishFocus(success, reason) {
+    // 先关掉返回拦截层，否则自己调用的 navigateBack 也会被拦下来
+    this.setData({ guardBack: false, running: false });
+    this.recordFocusResult(success, reason);
     if (success) {
       const tasks = state.getTasks();
       const idx = tasks.findIndex((t) => t.id === this.data.taskId);
@@ -289,13 +421,12 @@ Page({
         state.saveTasks(tasks);
       }
       state.addExp(20);
-      state.recomputeStreak();
       wx.redirectTo({
         url: "/pages/complete/index?title=" + encodeURIComponent(this.data.taskTitle) + "&exp=20",
       });
     } else {
-      state.recomputeStreak();
-      wx.navigateBack();
+      // 等 page-container 真正关闭后再返回，避免被自身拦截
+      setTimeout(() => wx.navigateBack(), 80);
     }
   },
 });
