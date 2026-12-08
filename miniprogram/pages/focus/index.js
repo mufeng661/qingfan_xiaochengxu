@@ -23,6 +23,10 @@ const EXIT_REASON = "提前退出";
 // - 到点时不再自动计入番茄，改为让用户自证
 const AWAY_ASK_SEC = 60;
 
+// 白噪音素材（目前仅雨声）；小程序包内路径以 / 开头
+const RAIN_SRC = "/audio/rain.mp3";
+const AUDIO_VOLUME = 0.6;
+
 Page({
   data: {
     taskId: "",
@@ -107,6 +111,11 @@ Page({
     // 兜底：万一页面仍被直接销毁（拦截被绕过、鸿蒙端不支持拦截等），
     // 这里补记一次「提前退出」，避免本次专注被静默丢弃。
     this.stopTimer();
+    this.stopAudio();
+    if (this.audio) {
+      try { this.audio.destroy(); } catch (e) {}
+      this.audio = null;
+    }
     if (this.finished) return;
     if (this.data.running && this.startTs) {
       this.elapsedSec = Math.min(this.data.durationSec, Math.floor((Date.now() - this.startTs) / 1000));
@@ -122,11 +131,16 @@ Page({
     if (this.data.running && !this.finished && !this.pendingFinish && !this.awayStart) {
       this.awayStart = Date.now();
     }
+    // 小程序后台音频有类目限制，采用「前台播放、切后台暂停」策略
+    this.pauseAudio();
   },
 
   onShow() {
     if (this.shouldGuardBack()) {
       this.setData({ guardBack: true });
+    }
+    if (this.data.running && this.data.noiseKey === "rain" && !this.audioInterrupted) {
+      this.safePlayRain();
     }
     if (!this.awayStart || this.finished) return;
     const away = Math.max(0, Math.floor((Date.now() - this.awayStart) / 1000));
@@ -152,6 +166,78 @@ Page({
         if (!r.confirm) this.finishFocus(false, "离开青番");
       },
     });
+  },
+
+  // ===== 白噪音（目前仅雨声有素材）=====
+  // 注意：音频相关的任何异常都不能影响计时器，否则会出现「没声音 + 倒计时卡住」。
+  ensureAudio() {
+    if (this.audio) return this.audio;
+    try {
+      const a = wx.createInnerAudioContext();
+      a.src = RAIN_SRC;
+      a.loop = true;
+      a.volume = AUDIO_VOLUME;
+      a.obeyMuteSwitch = false;
+      a.onError((err) => {
+        // 个别基础库对代码包路径解析不一致：失败时换相对路径再试一次
+        if (!this.audioFallbackTried) {
+          this.audioFallbackTried = true;
+          try {
+            a.src = "audio/rain.mp3";
+            a.play();
+          } catch (e) {}
+          return;
+        }
+        const msg = err && err.errMsg ? err.errMsg : "";
+        wx.showToast({ title: "雨声音频加载失败" + (msg ? "：" + msg : ""), icon: "none" });
+      });
+      // 这两个监听在部分基础库/平台上可能不存在，直接调用会抛异常
+      if (typeof a.onInterruptionBegin === "function") {
+        a.onInterruptionBegin(() => {
+          this.audioInterrupted = true;
+          try { a.pause(); } catch (e) {}
+        });
+      }
+      if (typeof a.onInterruptionEnd === "function") {
+        a.onInterruptionEnd(() => {
+          this.audioInterrupted = false;
+          if (this.data.running && this.data.noiseKey === "rain") {
+            try { a.play(); } catch (e) {}
+          }
+        });
+      }
+      this.audio = a;
+      return a;
+    } catch (e) {
+      this.audio = null;
+      return null;
+    }
+  },
+
+  playRain() {
+    if (this.data.noiseKey !== "rain") return;
+    const a = this.ensureAudio();
+    if (!a) return;
+    try {
+      a.play();
+    } catch (e) {}
+  },
+
+  // 音频失败绝不影响计时
+  safePlayRain() {
+    try {
+      this.playRain();
+    } catch (e) {}
+  },
+
+  pauseAudio() {
+    if (!this.audio) return;
+    try { this.audio.pause(); } catch (e) {}
+  },
+
+  stopAudio() {
+    if (!this.audio) return;
+    try { this.audio.stop(); } catch (e) {}
   },
 
   noop() {},
@@ -238,7 +324,9 @@ Page({
     this.startTs = Date.now() - this.elapsedSec * 1000;
     // 前台专注时尽量保持亮屏，减少锁屏导致的挂起（切到其它 App 仍会挂起）
     wx.setKeepScreenOn({ keepScreenOn: true, fail: () => {} });
+    // 先启动计时，再尝试播放音频：音频异常不能拖垮倒计时
     this.timerId = setInterval(() => this.tick(), 250);
+    if (this.data.noiseKey === "rain") this.safePlayRain();
   },
 
   // 以 startTs 为准计算进度：即使定时器在后台被挂起，回前台也能立刻追平
@@ -257,6 +345,7 @@ Page({
   // 到点：若中途离开过较久，不自动计入番茄，先让用户自证
   onDue() {
     this.stopTimer();
+    this.stopAudio();
     this.setData({ running: false, statusText: "已到点" });
     const away = this.awaySec || 0;
     if (away >= AWAY_ASK_SEC) {
@@ -291,6 +380,7 @@ Page({
 
   pauseTimer() {
     this.stopTimer();
+    this.pauseAudio();
     if (this.data.running) {
       this.setData({ running: false, statusText: this.elapsedSec > 0 ? "已暂停" : "准备开始" });
     }
@@ -340,7 +430,16 @@ Page({
   },
 
   pickNoise(e) {
-    this.setData({ noiseKey: e.currentTarget.dataset.key });
+    const key = e.currentTarget.dataset.key;
+    this.setData({ noiseKey: key });
+    if (key === "rain") {
+      if (this.data.running) this.safePlayRain();
+      return;
+    }
+    this.stopAudio();
+    if (key !== "mute") {
+      wx.showToast({ title: "该音效暂未添加，先试试雨声", icon: "none" });
+    }
   },
 
   requestExit() {
@@ -411,6 +510,7 @@ Page({
 
   finishFocus(success, reason) {
     // 先关掉返回拦截层，否则自己调用的 navigateBack 也会被拦下来
+    this.stopAudio();
     this.setData({ guardBack: false, running: false });
     this.recordFocusResult(success, reason);
     if (success) {
