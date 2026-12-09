@@ -23,8 +23,11 @@ const EXIT_REASON = "提前退出";
 // - 到点时不再自动计入番茄，改为让用户自证
 const AWAY_ASK_SEC = 60;
 
-// 白噪音素材（目前仅雨声）；小程序包内路径以 / 开头
-const RAIN_SRC = "/audio/rain.mp3";
+// 白噪音素材（雨声 / 森林）；小程序包内路径以 / 开头
+const AUDIO_SRC = {
+  rain: "/audio/rain.mp3",
+  forest: "/audio/forest.mp3",
+};
 const AUDIO_VOLUME = 0.6;
 
 Page({
@@ -139,8 +142,8 @@ Page({
     if (this.shouldGuardBack()) {
       this.setData({ guardBack: true });
     }
-    if (this.data.running && this.data.noiseKey === "rain" && !this.audioInterrupted) {
-      this.safePlayRain();
+    if (this.data.running && AUDIO_SRC[this.data.noiseKey] && !this.audioInterrupted) {
+      this.safePlayNoise();
     }
     if (!this.awayStart || this.finished) return;
     const away = Math.max(0, Math.floor((Date.now() - this.awayStart) / 1000));
@@ -168,28 +171,29 @@ Page({
     });
   },
 
-  // ===== 白噪音（目前仅雨声有素材）=====
+  // ===== 白噪音（雨声 / 森林）=====
   // 注意：音频相关的任何异常都不能影响计时器，否则会出现「没声音 + 倒计时卡住」。
   ensureAudio() {
     if (this.audio) return this.audio;
     try {
       const a = wx.createInnerAudioContext();
-      a.src = RAIN_SRC;
       a.loop = true;
       a.volume = AUDIO_VOLUME;
       a.obeyMuteSwitch = false;
       a.onError((err) => {
+        const key = this.audioKey || "";
+        if (!AUDIO_SRC[key]) return;
         // 个别基础库对代码包路径解析不一致：失败时换相对路径再试一次
         if (!this.audioFallbackTried) {
           this.audioFallbackTried = true;
           try {
-            a.src = "audio/rain.mp3";
+            a.src = "audio/" + key + ".mp3";
             a.play();
           } catch (e) {}
           return;
         }
         const msg = err && err.errMsg ? err.errMsg : "";
-        wx.showToast({ title: "雨声音频加载失败" + (msg ? "：" + msg : ""), icon: "none" });
+        wx.showToast({ title: "音频加载失败" + (msg ? "：" + msg : ""), icon: "none" });
       });
       // 这两个监听在部分基础库/平台上可能不存在，直接调用会抛异常
       if (typeof a.onInterruptionBegin === "function") {
@@ -201,7 +205,7 @@ Page({
       if (typeof a.onInterruptionEnd === "function") {
         a.onInterruptionEnd(() => {
           this.audioInterrupted = false;
-          if (this.data.running && this.data.noiseKey === "rain") {
+          if (this.data.running && AUDIO_SRC[this.data.noiseKey]) {
             try { a.play(); } catch (e) {}
           }
         });
@@ -214,9 +218,29 @@ Page({
     }
   },
 
-  playRain() {
-    if (this.data.noiseKey !== "rain") return;
+  // 切换音源：同一上下文只改 src，避免叠音
+  loadAudio(key) {
     const a = this.ensureAudio();
+    if (!a) return null;
+    const src = AUDIO_SRC[key];
+    if (!src) return null;
+    if (this.audioKey !== key) {
+      this.audioKey = key;
+      this.audioFallbackTried = false;
+      try {
+        a.stop();
+        a.src = src;
+      } catch (e) {
+        return null;
+      }
+    }
+    return a;
+  },
+
+  playNoise() {
+    const key = this.data.noiseKey;
+    if (!AUDIO_SRC[key]) return;
+    const a = this.loadAudio(key);
     if (!a) return;
     try {
       a.play();
@@ -224,9 +248,9 @@ Page({
   },
 
   // 音频失败绝不影响计时
-  safePlayRain() {
+  safePlayNoise() {
     try {
-      this.playRain();
+      this.playNoise();
     } catch (e) {}
   },
 
@@ -326,7 +350,7 @@ Page({
     wx.setKeepScreenOn({ keepScreenOn: true, fail: () => {} });
     // 先启动计时，再尝试播放音频：音频异常不能拖垮倒计时
     this.timerId = setInterval(() => this.tick(), 250);
-    if (this.data.noiseKey === "rain") this.safePlayRain();
+    if (AUDIO_SRC[this.data.noiseKey]) this.safePlayNoise();
   },
 
   // 以 startTs 为准计算进度：即使定时器在后台被挂起，回前台也能立刻追平
@@ -432,13 +456,13 @@ Page({
   pickNoise(e) {
     const key = e.currentTarget.dataset.key;
     this.setData({ noiseKey: key });
-    if (key === "rain") {
-      if (this.data.running) this.safePlayRain();
+    if (AUDIO_SRC[key]) {
+      if (this.data.running) this.safePlayNoise();
       return;
     }
     this.stopAudio();
     if (key !== "mute") {
-      wx.showToast({ title: "该音效暂未添加，先试试雨声", icon: "none" });
+      wx.showToast({ title: "该音效暂未添加，先试试雨声/森林", icon: "none" });
     }
   },
 
